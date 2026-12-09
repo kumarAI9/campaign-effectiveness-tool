@@ -264,7 +264,7 @@ else:
 
 # AI analysis via Gemini REST API (optional)
 st.subheader("6. AI-assisted campaign interpretation")
-st.caption("AI interpretation is optional. KPI arithmetic above is calculated by the application, not by the language model.")
+st.caption("AI interpretation is optional. Uses Gemini 3.8 Flash when an API key is supplied. KPI arithmetic above is calculated by the application, not by the language model.")
 api_key = st.text_input("Gemini API key (optional)", type="password", help="Use a key from Google AI Studio. Do not place API keys in GitHub.")
 if st.button("Generate AI campaign insights", type="primary", disabled=not bool(uploaded_files)):
     if not api_key:
@@ -297,10 +297,10 @@ if st.button("Generate AI campaign insights", type="primary", disabled=not bool(
             + "\n\n".join(summary_parts)
         )
         try:
-            endpoint = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=" + api_key
+            endpoint = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent"
             response = requests.post(
                 endpoint,
-                headers={"Content-Type": "application/json"},
+                headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
                 json={"contents": [{"parts": [{"text": prompt}]}]},
                 timeout=90
             )
