@@ -265,10 +265,10 @@ else:
 # AI analysis via Gemini REST API (optional)
 st.subheader("6. AI-assisted campaign interpretation")
 st.caption("AI interpretation is optional. Uses Gemini 3.8 Flash when an API key is supplied. KPI arithmetic above is calculated by the application, not by the language model.")
-api_key = st.text_input("Gemini API key (optional)", type="password", help="Use a key from Google AI Studio. Do not place API keys in GitHub.")
+api_key = st.secrets.get("GEMINI_API_KEY", "")
 if st.button("Generate AI campaign insights", type="primary", disabled=not bool(uploaded_files)):
     if not api_key:
-        st.warning("Enter a Gemini API key to generate AI insights. You can still use the dashboard and calculated metrics without it.")
+        st.warning("The Gemini API key is not configured in Streamlit Cloud Secrets. Please contact the app administrator.")
     else:
         summary_parts = [
             f"Campaign: {campaign_name}",
