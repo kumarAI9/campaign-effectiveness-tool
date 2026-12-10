@@ -6,6 +6,7 @@ import pandas as pd
 import streamlit as st
 import plotly.express as px
 import time
+import re
 
 st.set_page_config(
     page_title="Campaign Effectiveness & Learning Tool",
@@ -14,7 +15,17 @@ st.set_page_config(
 )
 
 st.title("📊 Campaign Effectiveness & Learning Tool")
-st.caption("AI-assisted campaign review | Prototype for campaign planning, evaluation and learning")
+st.caption("AI-assisted campaign review | Executive overview + advanced analytics")
+
+st.markdown("""
+<style>
+    .block-container {padding-top: 1.6rem; padding-bottom: 2rem;}
+    div[data-testid="stMetric"] {background: #F4F7FA; border: 1px solid #DCE4EC; padding: 12px 14px; border-radius: 10px;}
+    div[data-testid="stMetricLabel"] {color: #36536F;}
+    h1, h2, h3 {color: #17365D;}
+    div[data-testid="stExpander"] {border: 1px solid #DCE4EC; border-radius: 8px;}
+</style>
+""", unsafe_allow_html=True)
 
 with st.sidebar:
     st.header("About this prototype")
@@ -263,6 +274,212 @@ if uploaded_files:
 else:
     st.write("Upload a campaign workbook to run validation checks.")
 
+
+# Report export helpers: the dashboard calculations remain the source of truth.
+def _clean_sheet_name(name):
+    return re.sub(r'[\[\]\:\*\?\/\\]', '_', str(name))[:31] or "Data"
+
+
+def _write_excel_sheet(writer, name, dataframe):
+    if dataframe is None or not isinstance(dataframe, pd.DataFrame) or dataframe.empty:
+        pd.DataFrame({"Information": ["No data available in this section."]}).to_excel(
+            writer, sheet_name=_clean_sheet_name(name), index=False
+        )
+    else:
+        dataframe.to_excel(writer, sheet_name=_clean_sheet_name(name), index=False)
+
+
+def create_excel_report():
+    output = io.BytesIO()
+    overview = pd.DataFrame([
+        ["Campaign", campaign_name],
+        ["Country", country],
+        ["Campaign type", campaign_type],
+        ["Period", period],
+        ["Report generated", pd.Timestamp.now().strftime("%Y-%m-%d %H:%M")],
+    ], columns=["Field", "Value"])
+
+    with pd.ExcelWriter(output, engine="openpyxl") as writer:
+        overview.to_excel(writer, sheet_name="Campaign Overview", index=False)
+        _write_excel_sheet(writer, "KPI Performance", kpi_results)
+        _write_excel_sheet(writer, "Investment", investment_df)
+        _write_excel_sheet(writer, "Validation", validation_df)
+        _write_excel_sheet(writer, "Observations", observations_df)
+
+        ai_text = st.session_state.get("campaign_ai_review", "")
+        ai_lines = ai_text.splitlines() if ai_text else [
+            "AI analysis has not been generated for this session."
+        ]
+        pd.DataFrame({"AI Campaign Review": ai_lines}).to_excel(
+            writer, sheet_name="AI Insights", index=False
+        )
+
+        workbook = writer.book
+        from openpyxl.styles import Font, PatternFill, Alignment
+        from openpyxl.utils import get_column_letter
+
+        for worksheet in workbook.worksheets:
+            worksheet.freeze_panes = "A2"
+            worksheet.auto_filter.ref = worksheet.dimensions
+            for cell in worksheet[1]:
+                cell.font = Font(bold=True, color="FFFFFF")
+                cell.fill = PatternFill("solid", fgColor="17365D")
+                cell.alignment = Alignment(vertical="center", wrap_text=True)
+            worksheet.row_dimensions[1].height = 28
+            for column_cells in worksheet.columns:
+                max_length = 0
+                column_letter = get_column_letter(column_cells[0].column)
+                for cell in column_cells[:100]:
+                    value = "" if cell.value is None else str(cell.value)
+                    max_length = max(max_length, min(len(value), 55))
+                    cell.alignment = Alignment(vertical="top", wrap_text=True)
+                worksheet.column_dimensions[column_letter].width = min(max(max_length + 2, 14), 55)
+
+    output.seek(0)
+    return output.getvalue()
+
+
+def create_pdf_report():
+    from reportlab.lib import colors
+    from reportlab.lib.enums import TA_LEFT
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.lib.units import mm
+    from reportlab.platypus import (
+        SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle,
+        PageBreak, KeepTogether
+    )
+    from xml.sax.saxutils import escape
+
+    output = io.BytesIO()
+    doc = SimpleDocTemplate(
+        output, pagesize=A4, rightMargin=16*mm, leftMargin=16*mm,
+        topMargin=17*mm, bottomMargin=17*mm
+    )
+    styles = getSampleStyleSheet()
+    styles.add(ParagraphStyle(
+        name="ReportTitle", parent=styles["Title"], fontSize=20,
+        leading=24, textColor=colors.HexColor("#17365D"), alignment=TA_LEFT,
+        spaceAfter=8
+    ))
+    styles.add(ParagraphStyle(
+        name="SectionHeading", parent=styles["Heading2"],
+        textColor=colors.HexColor("#17365D"), spaceBefore=10, spaceAfter=5
+    ))
+    styles.add(ParagraphStyle(
+        name="SmallBody", parent=styles["BodyText"], fontSize=8.2,
+        leading=11, spaceAfter=3
+    ))
+
+    story = [
+        Paragraph("Campaign Effectiveness &amp; Learning Report", styles["ReportTitle"]),
+        Paragraph("Executive overview and advanced campaign analysis", styles["Normal"]),
+        Spacer(1, 8),
+    ]
+
+    overview_rows = [
+        ["Campaign", str(campaign_name)],
+        ["Country", str(country)],
+        ["Campaign type", str(campaign_type)],
+        ["Period", str(period)],
+        ["Generated", pd.Timestamp.now().strftime("%d %b %Y, %H:%M")],
+    ]
+    overview_table = Table(overview_rows, colWidths=[38*mm, 135*mm])
+    overview_table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (0, -1), colors.HexColor("#EAF0F6")),
+        ("TEXTCOLOR", (0, 0), (0, -1), colors.HexColor("#17365D")),
+        ("FONTNAME", (0, 0), (-1, -1), "Helvetica"),
+        ("FONTSIZE", (0, 0), (-1, -1), 8.5),
+        ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#D5DDE5")),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("PADDING", (0, 0), (-1, -1), 6),
+    ]))
+    story.extend([overview_table, Spacer(1, 10)])
+
+    def add_dataframe_section(title, frame, max_rows=35):
+        story.append(Paragraph(escape(title), styles["SectionHeading"]))
+        if frame is None or not isinstance(frame, pd.DataFrame) or frame.empty:
+            story.append(Paragraph("No data available in this section.", styles["SmallBody"]))
+            return
+        display = frame.head(max_rows).copy()
+        display = display.where(pd.notna(display), "")
+        data = [[Paragraph(escape(str(col)), styles["SmallBody"]) for col in display.columns]]
+        for row in display.itertuples(index=False, name=None):
+            data.append([
+                Paragraph(escape(str(value))[:500], styles["SmallBody"])
+                for value in row
+            ])
+        available_width = A4[0] - 32*mm
+        col_width = available_width / max(len(display.columns), 1)
+        table = Table(data, colWidths=[col_width] * len(display.columns), repeatRows=1)
+        table.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#17365D")),
+            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+            ("GRID", (0, 0), (-1, -1), 0.3, colors.HexColor("#CCD5DF")),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1),
+             [colors.white, colors.HexColor("#F4F7FA")]),
+            ("LEFTPADDING", (0, 0), (-1, -1), 4),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+            ("TOPPADDING", (0, 0), (-1, -1), 4),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        ]))
+        story.append(table)
+        if len(frame) > max_rows:
+            story.append(Paragraph(
+                f"Showing first {max_rows} of {len(frame)} rows. See the Excel report for the full dataset.",
+                styles["SmallBody"]
+            ))
+        story.append(Spacer(1, 5))
+
+    add_dataframe_section("KPI Performance", kpi_results)
+    add_dataframe_section("Investment Analysis", investment_df)
+    add_dataframe_section("Data Validation", validation_df)
+    add_dataframe_section("Country Observations", observations_df)
+
+    ai_text = st.session_state.get("campaign_ai_review", "")
+    story.append(Paragraph("AI-Assisted Strategic Interpretation", styles["SectionHeading"]))
+    if ai_text:
+        for raw_line in ai_text.splitlines():
+            line = raw_line.strip()
+            if not line:
+                story.append(Spacer(1, 3))
+            elif line.startswith("#"):
+                heading = line.lstrip("#").strip()
+                story.append(Paragraph(escape(heading), styles["Heading3"]))
+            elif line.startswith(("-", "*", "•")):
+                story.append(Paragraph("&#8226; " + escape(line[1:].strip()), styles["SmallBody"]))
+            else:
+                story.append(Paragraph(escape(line), styles["SmallBody"]))
+    else:
+        story.append(Paragraph(
+            "AI analysis was not generated. Generate AI campaign insights in the dashboard "
+            "to include strategic interpretation in the report.",
+            styles["SmallBody"]
+        ))
+
+    story.append(Spacer(1, 10))
+    story.append(Paragraph(
+        "Important: This report supports campaign review and learning. It does not establish "
+        "causality, clinical claims, commercial ROI or compliance approval. Human review is "
+        "required before using outputs for business decisions.",
+        styles["SmallBody"]
+    ))
+
+    def add_page_number(canvas, document):
+        canvas.saveState()
+        canvas.setFont("Helvetica", 8)
+        canvas.setFillColor(colors.HexColor("#667788"))
+        canvas.drawString(16*mm, 9*mm, "Campaign Effectiveness & Learning Tool")
+        canvas.drawRightString(A4[0] - 16*mm, 9*mm, f"Page {document.page}")
+        canvas.restoreState()
+
+    doc.build(story, onFirstPage=add_page_number, onLaterPages=add_page_number)
+    output.seek(0)
+    return output.getvalue()
+
+
+
 # AI analysis via Gemini REST API (optional)
 st.subheader("6. AI-assisted campaign interpretation")
 st.caption(
@@ -412,6 +629,7 @@ if st.button(
         ):
             try:
                 answer = generate_gemini_review(prompt, api_key)
+                st.session_state["campaign_ai_review"] = answer
                 st.success("AI campaign insights generated successfully.")
                 st.markdown(answer)
                 st.download_button(
@@ -426,6 +644,41 @@ if st.button(
                     "Your uploaded data and dashboard remain available. "
                     "You can retry later."
                 )
+
+# Downloadable reporting outputs
+st.subheader("7. Download campaign reports")
+st.caption(
+    "Both reports use the uploaded source data and the latest AI review generated in this session. "
+    "The Excel workbook retains the detailed tables; the PDF is formatted for management review."
+)
+if uploaded_files:
+    download_col1, download_col2 = st.columns(2)
+    with download_col1:
+        try:
+            pdf_bytes = create_pdf_report()
+            st.download_button(
+                "Download Executive Report (PDF)",
+                data=pdf_bytes,
+                file_name="campaign_effectiveness_executive_report.pdf",
+                mime="application/pdf",
+                use_container_width=True,
+            )
+        except Exception as exc:
+            st.error(f"PDF report could not be prepared: {exc}")
+    with download_col2:
+        try:
+            excel_bytes = create_excel_report()
+            st.download_button(
+                "Download Detailed Analysis (Excel)",
+                data=excel_bytes,
+                file_name="campaign_effectiveness_analysis.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                use_container_width=True,
+            )
+        except Exception as exc:
+            st.error(f"Excel report could not be prepared: {exc}")
+else:
+    st.info("Upload campaign files to enable PDF and Excel reporting.")
 
 st.divider()
 st.caption(
