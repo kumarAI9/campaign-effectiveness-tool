@@ -5,6 +5,7 @@ import requests
 import pandas as pd
 import streamlit as st
 import plotly.express as px
+import time
 
 st.set_page_config(
     page_title="Campaign Effectiveness & Learning Tool",
@@ -264,11 +265,108 @@ else:
 
 # AI analysis via Gemini REST API (optional)
 st.subheader("6. AI-assisted campaign interpretation")
-st.caption("AI interpretation is optional. Uses Gemini 3.8 Flash when an API key is supplied. KPI arithmetic above is calculated by the application, not by the language model.")
-api_key = st.secrets.get("GEMINI_API_KEY", "")
-if st.button("Generate AI campaign insights", type="primary", disabled=not bool(uploaded_files)):
+st.caption(
+    "AI interpretation is optional. Uses Gemini 3.8 Flash through the API key "
+    "stored in Streamlit Cloud Secrets. KPI arithmetic above is calculated "
+    "by the application, not by the language model."
+)
+
+# Read the centrally stored API key safely.
+try:
+    api_key = st.secrets.get("GEMINI_API_KEY", "")
+except Exception:
+    api_key = ""
+
+
+def generate_gemini_review(prompt_text, key):
+    endpoint = (
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        "gemini-3.8-flash:generateContent"
+    )
+
+    request_body = {
+        "contents": [{"parts": [{"text": prompt_text}]}],
+        "generationConfig": {"maxOutputTokens": 4096}
+    }
+
+    last_error = None
+
+    # Retry temporary server overload, rate limits and network timeouts.
+    for attempt in range(3):
+        try:
+            response = requests.post(
+                endpoint,
+                headers={
+                    "Content-Type": "application/json",
+                    "x-goog-api-key": key
+                },
+                json=request_body,
+                timeout=(20, 180)
+            )
+
+            if response.status_code in [429, 500, 502, 503, 504]:
+                last_error = (
+                    f"Gemini returned HTTP {response.status_code}: "
+                    f"{response.text[:1000]}"
+                )
+                if attempt < 2:
+                    time.sleep(5 * (2 ** attempt))
+                    continue
+
+            response.raise_for_status()
+            payload = response.json()
+
+            candidates = payload.get("candidates", [])
+            if not candidates:
+                raise RuntimeError(
+                    "Gemini returned no response candidate. "
+                    "Check API availability and response details."
+                )
+
+            parts = candidates[0].get("content", {}).get("parts", [])
+            answer_text = "\\n".join(
+                part.get("text", "")
+                for part in parts
+                if part.get("text")
+            )
+
+            if not answer_text.strip():
+                raise RuntimeError("Gemini returned an empty text response.")
+
+            return answer_text
+
+        except (requests.Timeout, requests.ConnectionError) as exc:
+            last_error = str(exc)
+            if attempt < 2:
+                time.sleep(5 * (2 ** attempt))
+                continue
+            raise RuntimeError(
+                f"Gemini request timed out or could not connect: {last_error}"
+            ) from exc
+
+        except requests.HTTPError as exc:
+            response_text = ""
+            if exc.response is not None:
+                response_text = exc.response.text[:1500]
+            raise RuntimeError(
+                f"Gemini API HTTP error: {exc}. {response_text}"
+            ) from exc
+
+    raise RuntimeError(
+        last_error or "Gemini could not complete the request after retries."
+    )
+
+
+if st.button(
+    "Generate AI campaign insights",
+    type="primary",
+    disabled=not bool(uploaded_files)
+):
     if not api_key:
-        st.warning("The Gemini API key is not configured in Streamlit Cloud Secrets. Please contact the app administrator.")
+        st.warning(
+            "The Gemini API key is not configured in Streamlit Cloud Secrets. "
+            "Please contact the app administrator."
+        )
     else:
         summary_parts = [
             f"Campaign: {campaign_name}",
@@ -276,14 +374,26 @@ if st.button("Generate AI campaign insights", type="primary", disabled=not bool(
             f"Campaign type: {campaign_type}",
             f"Period: {period}"
         ]
+
         if kpi_df is not None:
-            summary_parts.append("KPI data:\n" + kpi_df.head(100).to_string(index=False))
+            summary_parts.append(
+                "KPI data:\\n" + kpi_df.head(100).to_string(index=False)
+            )
         if investment_df is not None:
-            summary_parts.append("Investment data:\n" + investment_df.head(100).to_string(index=False))
+            summary_parts.append(
+                "Investment data:\\n"
+                + investment_df.head(100).to_string(index=False)
+            )
         if observations_df is not None:
-            summary_parts.append("Country observations:\n" + observations_df.head(50).to_string(index=False))
+            summary_parts.append(
+                "Country observations:\\n"
+                + observations_df.head(50).to_string(index=False)
+            )
         for fname, content in text_documents.items():
-            summary_parts.append(f"Document {fname}:\n{(content or '')[:5000]}")
+            summary_parts.append(
+                f"Document {fname}:\\n{(content or '')[:5000]}"
+            )
+
         prompt = (
             "You are assisting with a pharmaceutical marketing campaign review. "
             "Use only the information provided. Separate observed facts from hypotheses. "
@@ -293,29 +403,29 @@ if st.button("Generate AI campaign insights", type="primary", disabled=not bool(
             "what underperformed, and provide practical recommendations. "
             "Flag any conclusions requiring country-team or human validation. "
             "Return headings: Executive summary; What worked; Gaps and underperformance; "
-            "Investment observations; Data limitations; Recommendations; Questions for country team.\n\n"
-            + "\n\n".join(summary_parts)
+            "Investment observations; Data limitations; Recommendations; Questions for country team.\\n\\n"
+            + "\\n\\n".join(summary_parts)
         )
-        try:
-            endpoint = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent"
-            response = requests.post(
-                endpoint,
-                headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
-                json={"contents": [{"parts": [{"text": prompt}]}]},
-                timeout=90
-            )
-            response.raise_for_status()
-            payload = response.json()
-            answer = payload["candidates"][0]["content"]["parts"][0]["text"]
-            st.markdown(answer)
-            st.download_button(
-                "Download AI review as text",
-                data=answer,
-                file_name="campaign_ai_review.txt",
-                mime="text/plain"
-            )
-        except Exception as exc:
-            st.error(f"AI request could not be completed: {exc}. Check the API key, internet connection and free-tier availability.")
+
+        with st.spinner(
+            "Generating campaign insights. This may take a few minutes..."
+        ):
+            try:
+                answer = generate_gemini_review(prompt, api_key)
+                st.success("AI campaign insights generated successfully.")
+                st.markdown(answer)
+                st.download_button(
+                    "Download AI review as text",
+                    data=answer,
+                    file_name="campaign_ai_review.txt",
+                    mime="text/plain"
+                )
+            except Exception as exc:
+                st.error(f"AI request could not be completed: {exc}")
+                st.info(
+                    "Your uploaded data and dashboard remain available. "
+                    "You can retry later."
+                )
 
 st.divider()
 st.caption(
